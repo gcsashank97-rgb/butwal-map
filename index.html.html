@@ -1,0 +1,105 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Butwal GPS map</title>
+<link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.css">
+<style>
+html,body{margin:0;height:100%;font:16px/1.45 system-ui,sans-serif;background:#eef5ee;color:#12302b}
+body{display:flex;flex-direction:column}
+header{background:#0f5c52;color:#fff;padding:10px 14px}
+h1{margin:0 0 8px;font-size:1.3rem}
+.bar{display:flex;flex-wrap:wrap;gap:6px}
+input,select,button{font:inherit;padding:7px 12px;border-radius:20px;border:0}
+button{background:#f29f05;color:#12302b;font-weight:600;cursor:pointer}
+input,select{flex:1;min-width:130px}
+#map{flex:1;min-height:250px}
+#status{padding:10px 14px;background:#fff}
+</style>
+</head>
+<body>
+<header>
+<h1>Butwal GPS map बुटवल</h1>
+<div class="bar">
+<button id="gps">Start my GPS</button>
+<select id="places" aria-label="Saved places"></select>
+<button id="go">Guide me</button>
+<button id="save">Save where I am</button>
+<input id="q" placeholder="Search a place in Butwal">
+<button id="find">Search</button>
+</div>
+</header>
+<div id="map"></div>
+<div id="status" role="status">Press “Start my GPS” and allow location. Tap the map to add any place.</div>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.js"></script>
+<script>
+const $=id=>document.getElementById(id),say=t=>$('status').textContent=t;
+const map=L.map('map').setView([27.70,83.466],14);
+L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png',{maxZoom:19,attribution:'© OpenStreetMap contributors'}).addTo(map);
+let places=[{n:'Manimukunda Sen Park (Phulbari)',a:27.706296,o:83.455195}];
+try{places=JSON.parse(localStorage.getItem('butwal'))||places}catch(e){}
+let me,dot,ring,line,target,marks=L.layerGroup().addTo(map),busy=0;
+function show(){
+ marks.clearLayers();$('places').innerHTML='';
+ places.forEach((p,i)=>{
+  const el=document.createElement('span');el.textContent=p.n;
+  L.marker([p.a,p.o]).bindPopup(el).addTo(marks);
+  $('places').add(new Option(p.n,i));
+ });
+}
+function add(a,o,name){
+ const n=prompt('Name this place (add details such as sector or opening time):',name||'');
+ if(!n)return;
+ places.push({n,a,o});
+ try{localStorage.setItem('butwal',JSON.stringify(places))}catch(e){}
+ show();$('places').value=places.length-1;
+}
+const bearing=(a,b)=>{const r=Math.PI/180,y=Math.sin((b.o-a.o)*r)*Math.cos(b.a*r),x=Math.cos(a.a*r)*Math.sin(b.a*r)-Math.sin(a.a*r)*Math.cos(b.a*r)*Math.cos((b.o-a.o)*r);
+ return['north','north-east','east','south-east','south','south-west','west','north-west'][Math.round((Math.atan2(y,x)/r+360)%360/45)%8]};
+function guide(){
+ if(!me||!target)return;
+ const d=map.distance([me.a,me.o],[target.a,target.o]);
+ say(d<30?`You have arrived at ${target.n}.`:`${target.n}: ${d<1000?Math.round(d)+' m':(d/1000).toFixed(1)+' km'} to the ${bearing(me,target)} in a straight line. GPS accuracy about ${Math.round(me.c)} m.`);
+}
+async function route(){
+ if(busy)return;busy=1;
+ try{
+  const j=await(await fetch(`https://router.project-osrm.org/route/v1/driving/${me.o},${me.a};${target.o},${target.a}?overview=full&geometries=geojson`)).json();
+  if(line)line.remove();
+  line=L.geoJSON(j.routes[0].geometry,{style:{color:'#0f5c52',weight:6}}).addTo(map);
+  map.fitBounds(line.getBounds(),{padding:[30,30]});
+ }catch(e){say('Road route unavailable. Follow the straight-line distance and direction.')}
+ busy=0;
+}
+$('gps').onclick=()=>{
+ if(!navigator.geolocation)return say('This browser has no GPS support.');
+ say('Finding you…');let first=true;
+ navigator.geolocation.watchPosition(p=>{
+  me={a:p.coords.latitude,o:p.coords.longitude,c:p.coords.accuracy};
+  if(!dot){ring=L.circle([me.a,me.o],{radius:me.c,weight:1}).addTo(map);dot=L.circleMarker([me.a,me.o],{radius:8,color:'#fff',fillColor:'#1769ff',fillOpacity:1}).addTo(map)}
+  dot.setLatLng([me.a,me.o]);ring.setLatLng([me.a,me.o]).setRadius(me.c);
+  if(first){map.setView([me.a,me.o],16);first=false;say('GPS on. Choose a place and press “Guide me”.')}
+  guide();
+ },()=>say('Location blocked or unavailable. Allow it in your browser and open this page over https.'),{enableHighAccuracy:true});
+};
+$('go').onclick=()=>{
+ target=places[$('places').value];
+ if(!target)return say('Add a place first.');
+ if(!me){map.setView([target.a,target.o],16);return say('Start your GPS to get guidance.')}
+ guide();route();
+};
+$('save').onclick=()=>me?add(me.a,me.o):say('Start your GPS first.');
+map.on('click',e=>add(e.latlng.lat,e.latlng.lng));
+$('find').onclick=async()=>{
+ const q=$('q').value.trim();if(!q)return;say('Searching…');
+ try{
+  const r=await(await fetch('https://nominatim.openstreetmap.org/search?format=json&limit=1&viewbox=83.40,27.76,83.53,27.62&bounded=1&q='+encodeURIComponent(q))).json();
+  if(!r[0])return say('Not found. Tap the map to add it yourself.');
+  const a=+r[0].lat,o=+r[0].lon;map.setView([a,o],17);add(a,o,q);say('Saved. Press “Guide me” to go there.');
+ }catch(e){say('Search needs an internet connection.')}
+};
+show();
+</script>
+</body>
+</html>
